@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """
-x-reset: Free, API-free CLI tool to reset an X (Twitter) account.
-Bulk-deletes posts, replies, reposts, likes, bookmarks, following, and followers
-by automating your own logged-in Chromium session via Playwright.
+x-reset : remet un compte X (Twitter) a zero, gratuitement, sans API.
+Supprime posts, reponses, reposts, likes, signets, abonnements et abonnes.
+Pilote un vrai navigateur (Playwright) dans TA session. Tu te connectes toi-meme.
 
-Usage:
+Usage :
   pip install -r requirements.txt && playwright install chromium
-  python x_reset.py --user your_handle --all
-  python x_reset.py --user your_handle --posts --likes
+  python x_reset.py --user ton_pseudo --all
+  python x_reset.py --user ton_pseudo --posts --likes
+
+Mode recommande (evite le blocage de connexion) :
+  1) Start-Process msedge -ArgumentList "--remote-debugging-port=9222","--user-data-dir=C:\x-reset-edge"
+  2) connecte-toi a X dans cette fenetre Edge (ou Chrome)
+  3) python x_reset.py --user ton_pseudo --all --cdp http://localhost:9222
 """
 import argparse
 import random
@@ -61,7 +66,7 @@ class Runner:
         if toast.count():
             txt = toast.first.inner_text()
             if RATE_LIMIT_RE.search(txt):
-                print(f"  ! Rate limit detected ({txt.strip()[:80]}). Cooling down for 60s...")
+                print(f"  ! Limite detectee ({txt.strip()[:80]}). Pause de 60s...")
                 time.sleep(60)
                 return True
         return False
@@ -123,15 +128,15 @@ class Runner:
                     done += 1
                     idle = fails = 0
                     if done % 25 == 0:
-                        print(f"  [{name}] {done} removed...")
+                        print(f"  [{name}] {done} supprimes...")
                         pause(4.0, 8.0)
                 else:
                     idle += 1
                     self.scroll()
         except KeyboardInterrupt:
-            print(f"\n[{name}] interrupted by user after {done} items.")
+            print(f"\n[{name}] interrompu par l'utilisateur apres {done} elements.")
             raise
-        print(f"[{name}] done: {done} items removed")
+        print(f"[{name}] termine : {done} elements")
         return done
 
     def delete_posts(self, tab=""):
@@ -206,7 +211,7 @@ class Runner:
         try:
             menu = self.find_menu_btn(self.p.locator("main"))
             if not menu:
-                print("[bookmarks] menu not found (already empty?)")
+                print("[signets] aucun menu trouve (peut-etre deja vide)")
                 return
             menu.click(timeout=4000)
             pause(0.5, 1.0)
@@ -216,9 +221,9 @@ class Runner:
             ).first.click(timeout=4000)
             pause(0.5, 1.0)
             self.click_confirm(R(r"^(clear|supprimer|effacer)"))
-            print("[bookmarks] cleared")
+            print("[signets] vides")
         except PWTimeout:
-            print("[bookmarks] nothing to clear or menu not found")
+            print("[signets] rien a vider ou menu introuvable")
 
     def unfollow_all(self):
         self.goto(f"{self.user}/following")
@@ -236,7 +241,7 @@ class Runner:
             esc(self.p)
             return False
 
-        return self.loop("following", step)
+        return self.loop("abonnements", step)
 
     def remove_followers(self):
         self.goto(f"{self.user}/followers")
@@ -257,23 +262,18 @@ class Runner:
                 esc(self.p)
             return False
 
-        return self.loop("followers", step)
+        return self.loop("abonnes", step)
 
 
 def parse_args(argv=None):
-    ap = argparse.ArgumentParser(
-        description="Free, API-free CLI tool to completely reset an X (Twitter) account."
-    )
-    ap.add_argument("--user", required=True, help="Your X handle (with or without @)")
-    ap.add_argument("--all", action="store_true", help="Run all cleanup actions")
+    ap = argparse.ArgumentParser(description="Remet un compte X a zero (gratuit, sans API).")
+    ap.add_argument("--user", required=True, help="pseudo X (avec ou sans @)")
+    ap.add_argument("--all", action="store_true", help="tout nettoyer")
     for f in ("posts", "replies", "likes", "bookmarks", "following", "followers"):
-        ap.add_argument(f"--{f}", action="store_true", help=f"Clear {f}")
-    ap.add_argument(
-        "--profile-dir",
-        default=str(Path.home() / ".x-reset-profile"),
-        help="Persistent Chromium profile directory",
-    )
-    ap.add_argument("--headless", action="store_true", help="Run headless (not recommended)")
+        ap.add_argument(f"--{f}", action="store_true")
+    ap.add_argument("--profile-dir", default=str(Path.home() / ".x-reset-profile"))
+    ap.add_argument("--headless", action="store_true", help="deconseille (X peut bloquer)")
+    ap.add_argument("--cdp", default=None, help="URL d'un Chrome/Edge deja ouvert et connecte, ex: http://localhost:9222")
     a = ap.parse_args(argv)
     a.user = a.user.strip().lstrip("@")
     return a
@@ -282,24 +282,30 @@ def parse_args(argv=None):
 def main():
     a = parse_args()
     if not any([a.all, a.posts, a.replies, a.likes, a.bookmarks, a.following, a.followers]):
-        sys.exit(
-            "Select at least one action: --all, --posts, --replies, --likes, --bookmarks, --following, or --followers."
-        )
+        sys.exit("Choisis au moins une action (--all, --posts, --replies, --likes, --bookmarks, --following, --followers).")
 
-    print(f"WARNING: Irreversible actions on @{a.user}. Download your X data archive first.")
-    if input(f"Type '{a.user}' to confirm: ").strip().lstrip("@") != a.user:
-        sys.exit("Aborted.")
+    print(f"ATTENTION : actions irreversibles sur @{a.user}. Telecharge ton archive avant.")
+    if input(f"Tape le pseudo '{a.user}' pour confirmer : ").strip().lstrip("@") != a.user:
+        sys.exit("Annule.")
 
     with sync_playwright() as pw:
-        ctx = pw.chromium.launch_persistent_context(
-            a.profile_dir,
-            headless=a.headless,
-            viewport={"width": 1280, "height": 900},
-        )
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.set_default_timeout(5000)
-        page.goto("https://x.com/login")
-        input("Log in to X in the browser window, then press Enter here... ")
+        if a.cdp:
+            browser = pw.chromium.connect_over_cdp(a.cdp)
+            ctx = browser.contexts[0] if browser.contexts else browser.new_context()
+            page = ctx.new_page()
+            page.set_default_timeout(5000)
+            page.goto("https://x.com/home")
+            input("Verifie que tu es bien connecte a X dans cette fenetre, puis appuie sur Entree ici... ")
+        else:
+            ctx = pw.chromium.launch_persistent_context(
+                a.profile_dir,
+                headless=a.headless,
+                viewport={"width": 1280, "height": 900},
+            )
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.set_default_timeout(5000)
+            page.goto("https://x.com/login")
+            input("Connecte-toi dans la fenetre, puis appuie sur Entree ici... ")
 
         r = Runner(page, a.user)
         try:
@@ -315,11 +321,12 @@ def main():
                 r.unfollow_all()
             if a.all or a.followers:
                 r.remove_followers()
-            print("All done. Check your profile.")
+            print("Fini. Verifie ton profil.")
         except KeyboardInterrupt:
-            print("Stopped cleanly.")
+            print("Arret propre.")
         finally:
-            ctx.close()
+            if not a.cdp:
+                ctx.close()
 
 
 if __name__ == "__main__":
