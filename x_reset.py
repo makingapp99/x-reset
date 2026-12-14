@@ -2,7 +2,7 @@
 """
 x-reset : remet un compte X (Twitter) a zero, gratuitement, sans API.
 Supprime posts, reponses, reposts, likes, signets, abonnements et abonnes.
-Pilote un vrai navigateur (Playwright) dans TA session. Tu te connectes toi-meme.
+Agit dans TA session de navigateur. Tu te connectes toi-meme.
 
 Mode recommande (evite le blocage de connexion) :
   1) Start-Process msedge -ArgumentList "--remote-debugging-port=9222","--user-data-dir=C:/x-reset-edge"
@@ -41,6 +41,9 @@ HARD_LIMIT_RE = R(
     r"|has been locked|verify you are human|unusual activity|automated behavior"
     r"|compte (est )?(temporairement )?(verrouill|limit|suspendu)|activit[eé] inhabituelle)"
 )
+
+ERROR_RE = R(r"(something went wrong|une erreur s.est produite|quelque chose s.est mal pass)")
+RETRY_BTN_RE = R(r"^(retry|r[eé]essayer)")
 
 SPEED = 1.0
 LOGFILE = Path("x-reset.log")
@@ -104,7 +107,7 @@ class State:
 
 
 class Runner:
-    def __init__(self, page, user, state, caps, dry=False, limit=0, max_fail=10):
+    def __init__(self, page, user, state, caps, dry=False, limit=0, max_fail=10, error_wait=30):
         self.p = page
         self.user = user
         self.state = state
@@ -113,6 +116,9 @@ class Runner:
         self.limit = limit
         self.max_fail = max_fail
         self.soft_hits = 0
+        self.err_hits = 0
+        self.error_wait = error_wait
+        self.skipped = set()
 
     # ---------- utilitaires ----------
     def goto(self, path):
@@ -141,6 +147,13 @@ class Runner:
         if "account/access" in url or "/i/flow/login" in url or url.rstrip("/").endswith("/login"):
             raise Restricted(f"Session bloquee ou deconnectee ({url})")
         alerts = self.p.locator('[role="alert"], [role="alertdialog"], [data-testid="toast"]')
+        if not self.p.locator("main article").count():
+            try:
+                if ERROR_RE.search(self.p.locator("main").first.inner_text(timeout=1500)):
+                    self.handle_error()
+                    return
+            except Exception:
+                pass
         for i in range(min(alerts.count(), 5)):
             try:
                 txt = alerts.nth(i).inner_text(timeout=1000)
@@ -148,6 +161,9 @@ class Runner:
                 continue
             if HARD_LIMIT_RE.search(txt):
                 raise Restricted(txt.strip()[:160])
+            if ERROR_RE.search(txt):
+                self.handle_error()
+                return
             if SOFT_LIMIT_RE.search(txt):
                 self.soft_hits += 1
                 wait = min(60 * (2 ** (self.soft_hits - 1)), 480)
@@ -157,6 +173,27 @@ class Runner:
                 slow_down()
                 time.sleep(wait)
                 return
+
+    def handle_error(self):
+        """Message 'Une erreur s'est produite' : attend, puis recharge et re-essaie."""
+        self.err_hits += 1
+        if self.err_hits > 6:
+            raise Restricted("Erreurs X repetees (Something went wrong)")
+        wait = min(self.error_wait * (2 ** (self.err_hits - 1)), 600)
+        log(f"! erreur X detectee, nouvel essai dans {wait}s (tentative {self.err_hits}/6)")
+        slow_down()
+        time.sleep(wait)
+        try:
+            retry = self.p.locator("main").get_by_role("button", name=RETRY_BTN_RE)
+            if retry.count():
+                retry.first.click(timeout=3000)
+                time.sleep(3)
+            else:
+                self.p.reload(wait_until="domcontentloaded")
+                time.sleep(4)
+        except Exception:
+            pass
+        self.skipped.clear()
 
     def open_menu(self, btn):
         btn.click(timeout=3000)
@@ -180,6 +217,7 @@ class Runner:
             self.p.wait_for_function("el => !el.isConnected", arg=handle, timeout=timeout)
             return True
         except PWTimeout:
+            self.guard()
             return False
 
     @staticmethod
@@ -232,6 +270,7 @@ class Runner:
             if res is True:
                 done += 1
                 idle = fails = 0
+                self.err_hits = 0
                 speed_up()
                 if not self.dry:
                     self.state.add(cap_key)
@@ -253,7 +292,7 @@ class Runner:
     # ---------- posts, reponses, reposts ----------
     def delete_posts(self, tab="", cap_key="posts"):
         self.goto(f"{self.user}{tab}")
-        skipped = set()
+        skipped = self.skipped = set()
         own = f'a[href^="/{self.user}/status/" i]'
 
         def step():
@@ -325,7 +364,7 @@ class Runner:
     # ---------- likes ----------
     def unlike_all(self):
         self.goto(f"{self.user}/likes")
-        skipped = set()
+        skipped = self.skipped = set()
 
         def find_btn(a):
             loc = a.locator('[data-testid="unlike"]')
@@ -397,7 +436,7 @@ class Runner:
     # ---------- abonnements ----------
     def unfollow_all(self):
         self.goto(f"{self.user}/following")
-        skipped = set()
+        skipped = self.skipped = set()
 
         def step():
             btns = self.p.locator("main").get_by_role("button", name=UNFOLLOW_BTN_RE)
@@ -436,7 +475,7 @@ class Runner:
     # ---------- abonnes ----------
     def remove_followers(self):
         self.goto(f"{self.user}/followers")
-        skipped = set()
+        skipped = self.skipped = set()
         row_key = """b => {
             const c = b.closest('[data-testid="UserCell"]') || b.parentElement.parentElement.parentElement;
             const a = c && c.querySelector('a[href^="/"]');
@@ -492,6 +531,7 @@ def parse_args(argv=None):
     ap.add_argument("--max-followers", type=int, default=300, help="plafond quotidien d'abonnes retires")
     ap.add_argument("--max-likes", type=int, default=600, help="plafond quotidien de likes retires")
     ap.add_argument("--max-posts", type=int, default=2000, help="plafond quotidien posts/reponses/reposts")
+    ap.add_argument("--error-wait", type=int, default=30, help="secondes avant de re-essayer apres une erreur X (double a chaque echec)")
     ap.add_argument("--state-file", default="x-reset-state.json")
     ap.add_argument("--profile-dir", default=str(Path.home() / ".x-reset-profile"))
     ap.add_argument("--headless", action="store_true", help="deconseille (X peut bloquer)")
@@ -545,7 +585,7 @@ def main():
             input("Connecte-toi dans la fenetre, puis appuie sur Entree ici... ")
             check_identity(page, a.user)
 
-        r = Runner(page, a.user, state, caps, dry=a.dry_run, limit=a.limit)
+        r = Runner(page, a.user, state, caps, dry=a.dry_run, limit=a.limit, error_wait=a.error_wait)
         code = 0
         try:
             if a.all or a.posts:
