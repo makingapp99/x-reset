@@ -10,7 +10,7 @@ Usage :
   python x_reset.py --user ton_pseudo --posts --likes
 
 Mode recommande (evite le blocage de connexion) :
-  1) Start-Process msedge -ArgumentList "--remote-debugging-port=9222","--user-data-dir=C:\x-reset-edge"
+  1) Start-Process msedge -ArgumentList "--remote-debugging-port=9222","--user-data-dir=C:/x-reset-edge"
   2) connecte-toi a X dans cette fenetre Edge (ou Chrome)
   3) python x_reset.py --user ton_pseudo --all --cdp http://localhost:9222
 """
